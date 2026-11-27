@@ -1,0 +1,22 @@
+{
+  "schema": "sealbench.gates/v1",
+  "description": "Pre-registered gates for the trivial-baseline vignette. Frozen before any data exist.",
+  "params": {
+    "margin": 0.05,
+    "alpha": 0.05,
+    "n_resamples": 2000,
+    "bootstrap_seed": 20261127
+  },
+  "gates": [
+    {"name": "G1_beats_baselines_exchangeable", "metric": "margin_exchangeable", "op": ">=", "threshold": 0.05,
+     "description": "BA(candidate) - max BA(trivial baselines) on signal + exchangeable-null tables"},
+    {"name": "G2_beats_baselines_confounded", "metric": "margin_confounded", "op": ">=", "threshold": 0.05,
+     "description": "BA(candidate) - max BA(trivial baselines) on signal + confounded-null tables"},
+    {"name": "G3_table_false_calls_exchangeable", "metric": "false_call_rate_exchangeable_upper", "op": "<=", "threshold": 0.15,
+     "description": "Clopper-Pearson 95% upper bound of the table-level false-call rate, exchangeable null"},
+    {"name": "G4_table_false_calls_confounded", "metric": "false_call_rate_confounded_upper", "op": "<=", "threshold": 0.15,
+     "description": "Clopper-Pearson 95% upper bound of the table-level false-call rate, confounded null"},
+    {"name": "G5_feature_false_hits_nulls", "metric": "feature_false_hit_rate_nulls_upper", "op": "<=", "threshold": 0.01,
+     "description": "Table-cluster bootstrap 95% upper bound of the pooled feature-level false-hit rate over both nulls"}
+  ]
+}

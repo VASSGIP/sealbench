@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use sealbench, please cite it as below."
+title: "sealbench: a git-backed commitment protocol for pre-registered benchmark evaluation"
+type: software
+authors:
+  - family-names: Paveri
+    given-names: Vasudev
+version: 0.1.0
+date-released: 2026-11-27
+license: MIT
+repository-code: "https://github.com/<github-username>/sealbench"
+keywords:
+  - benchmarking
+  - pre-registration
+  - reproducibility
