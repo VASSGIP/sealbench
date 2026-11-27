@@ -38,7 +38,7 @@ from . import gitutil
 from .errors import (CompletenessError, HashMismatchError, LabelsReadableError,
                      ProtocolOrderError, SealError)
 from .gates import GATE_COLUMNS, apply_gates, load_gates, rows_to_csv
-from .hashing import (canonical_json, ids_digest, read_json,
+from .hashing import (canonical_json, ids_digest, pretty_json, read_json,
                       sha256_bytes, sha256_file, write_json)
 
 SEAL_DIR = "seal"
@@ -50,6 +50,7 @@ SEALED_SCORES = f"{SEAL_DIR}/sealed_scores.json"
 DEVIATIONS = f"{SEAL_DIR}/deviations.jsonl"
 DEVIATIONS_MD = f"{SEAL_DIR}/DEVIATIONS.md"
 UNSEALED = f"{SEAL_DIR}/unsealed.json"
+UNSEAL_REF_PREFIX = "refs/sealbench/unseal"
 ROLES = ("generator", "scorer", "evaluator", "gates")
 
 
@@ -234,7 +235,8 @@ def _load_protocol(root: Path, step: str, check_root: Path | None = None) -> dic
 # --------------------------------------------------------------------------
 # Step 2: seal labels
 # --------------------------------------------------------------------------
-def seal_labels(repo: str | Path, datasets: str, labels: str, commit: bool = False) -> dict:
+def seal_labels(repo: str | Path, datasets: str, labels: str, commit: bool = False,
+                generator_args: dict | None = None) -> dict:
     root = gitutil.repo_root(repo)
     gitutil.require_clean(root, "seal-labels")
     proto = _load_protocol(root, "seal-labels")
@@ -270,6 +272,7 @@ def seal_labels(repo: str | Path, datasets: str, labels: str, commit: bool = Fal
         "labels_sha256": sha256_bytes(raw),
         "n_ids": len(manifest_ids),
         "ids_sha256": ids_digest(manifest_ids),
+        "generator_args": {str(k): str(v) for k, v in sorted((generator_args or {}).items())},
         "sealed_at_commit": gitutil.head_commit(root),
         "created_utc": _now(),
     }
@@ -414,8 +417,49 @@ def _render_deviations_md(entries: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def protocol_stage(root: Path) -> str:
-    if (root / UNSEALED).exists():
+def find_unseal_records(*repos: Path | None) -> list[dict]:
+    """Every record of an earlier unseal, from all persistent sources.
+
+    Sources, per repository (run repo and, if given, the record repo):
+
+    * git refs under ``refs/sealbench/unseal/`` - written by ``evaluate``
+      *before* labels are read; they live in the shared git directory, so
+      they are not part of any working tree and are not removed by deleting
+      or cleaning files (all worktrees of one repository share them);
+    * any commit, on any branch, that contains ``seal/unsealed.json``;
+    * the local ``seal/unsealed.json`` file.
+    """
+    found: dict[tuple, dict] = {}
+    seen_dirs: set[Path] = set()
+    for repo in repos:
+        if repo is None:
+            continue
+        candidates: list[tuple[str, bytes | None]] = []
+        cdir = gitutil.common_dir(repo)
+        if cdir not in seen_dirs:
+            seen_dirs.add(cdir)
+            for ref, obj in gitutil.list_refs(repo, UNSEAL_REF_PREFIX):
+                candidates.append((f"ref {ref}", gitutil.read_object(repo, obj)))
+            for c in gitutil.commits_touching(repo, UNSEALED):
+                candidates.append((f"commit {c[:12]}:{UNSEALED}", gitutil.show_at(repo, c, UNSEALED)))
+        if (repo / UNSEALED).is_file():
+            candidates.append((f"file {UNSEALED}", (repo / UNSEALED).read_bytes()))
+        for source, data in candidates:
+            if not data:
+                continue
+            try:
+                rec = json.loads(data)
+            except ValueError:
+                rec = {"unparseable": True}
+            key = (rec.get("unseal_id"), rec.get("evaluation_count"), rec.get("unsealed_utc"))
+            entry = found.setdefault(key, {**rec, "sources": []})
+            entry["sources"].append(source)
+    return sorted(found.values(), key=lambda r: (r.get("evaluation_count") or 0,
+                                                 str(r.get("unsealed_utc"))))
+
+
+def protocol_stage(root: Path, record: Path | None = None) -> str:
+    if find_unseal_records(root, record):
         return "5-unsealed"
     if (root / SEALED_SCORES).exists():
         return "4-scores-sealed"
@@ -480,7 +524,7 @@ def _audit(root: Path, record: Path | None, step: str, require_scores: bool) -> 
 
     proto = _load_protocol(root, step, check_root=src)
     checks.append("protocol lock committed; generator/scorer/evaluator/gates hashes unchanged")
-    stage = protocol_stage(root)
+    stage = protocol_stage(root, record)
     report: dict[str, Any] = {"stage": stage, "protocol": proto,
                               "head": gitutil.head_commit(src), "checks": checks}
     if stage in ("0-uninitialised", "1-registered"):
@@ -581,9 +625,12 @@ def evaluate(repo: str | Path, out: str, record_repo: str | None = None,
     out_path = Path(out).resolve()
     if out_path.exists() and (not out_path.is_dir() or any(out_path.iterdir())):
         raise SealError(f"--out must be a new or empty directory: {out}")
-    if (root / UNSEALED).exists() and not allow_reevaluate:
+    prior = find_unseal_records(root, record)
+    if prior and not allow_reevaluate:
+        where = "; ".join(s for r in prior for s in r["sources"])
         raise ProtocolOrderError("labels were already unsealed once; a second evaluation "
-                                 "needs --allow-reevaluate and is recorded in provenance")
+                                 "needs --allow-reevaluate and is recorded in provenance "
+                                 f"(found: {where})")
 
     report = _audit(root, record, "evaluate", require_scores=True)
     if not unseal:
@@ -594,6 +641,26 @@ def evaluate(repo: str | Path, out: str, record_repo: str | None = None,
 
     sealed_labels = report["sealed_labels"]
     lab_path = root / sealed_labels["labels_file"]
+    # Record the unseal in git *before* the labels are read, so an evaluation
+    # that crashes half-way still counts as having seen the labels.
+    count = max([r.get("evaluation_count") or 0 for r in prior], default=0) + 1
+    scores_sha = report["sealed_scores"]["scores_sha256"]
+    unseal_id = f"{scores_sha[:16]}-{count:04d}"
+    unseal_ref = f"{UNSEAL_REF_PREFIX}/{scores_sha}/{count:04d}"
+    started = {"schema": "sealbench.unsealed/v1", "status": "started",
+               "unseal_id": unseal_id, "evaluation_count": count,
+               "unsealed_utc": _now(), "evaluated_at_head": report["head"],
+               "scores_sha256": scores_sha,
+               "labels_sha256": sealed_labels["labels_sha256"],
+               "protocol_hash": report["protocol"]["protocol_hash"],
+               "out_dir_name": out_path.name}
+    ref_repos = [root]
+    if record is not None and gitutil.common_dir(record) != gitutil.common_dir(root):
+        ref_repos.append(record)
+    started_blob = {}
+    for r in ref_repos:
+        started_blob[r] = gitutil.write_blob(r, pretty_json(started).encode("utf-8"))
+        gitutil.create_ref(r, unseal_ref, started_blob[r])
     os.chmod(lab_path, 0o400)
     try:
         raw = lab_path.read_bytes()
@@ -641,7 +708,6 @@ def evaluate(repo: str | Path, out: str, record_repo: str | None = None,
         (out_path / name).write_bytes(data)
         outputs[name] = sha256_bytes(data)
 
-    prior = read_json(root / UNSEALED) if (root / UNSEALED).exists() else None
     provenance = {
         "schema": "sealbench.provenance/v1",
         "sealbench_version": __version__,
@@ -664,22 +730,21 @@ def evaluate(repo: str | Path, out: str, record_repo: str | None = None,
         "deviations": report["deviations"],
         "labels_lock_before_unseal": report["labels_lock"],
         "labels_lock_after_unseal": relock,
-        "reevaluation": prior is not None,
-        "previous_unseal": prior,
+        "reevaluation": bool(prior),
+        "previous_unseals": prior,
+        "unseal_ref": unseal_ref,
         "checks": report["checks"],
         "overall_pass": overall,
         "outputs": outputs,
-        "unsealed_utc": _now(),
+        "unsealed_utc": started["unsealed_utc"],
     }
     prov_sha = write_json(out_path / "provenance.json", provenance)
-    count = (prior or {}).get("evaluation_count", 0) + 1
-    write_json(root / UNSEALED, {"schema": "sealbench.unsealed/v1",
-                                 "evaluation_count": count,
-                                 "unsealed_utc": provenance["unsealed_utc"],
-                                 "evaluated_at_head": report["head"],
-                                 "out_dir_name": out_path.name,
-                                 "summary_sha256": outputs["summary.json"],
-                                 "provenance_sha256": prov_sha})
+    final = {**started, "status": "completed", "summary_sha256": outputs["summary.json"],
+             "provenance_sha256": prov_sha}
+    final_bytes = pretty_json(final).encode("utf-8")
+    for r in ref_repos:
+        gitutil.move_ref(r, unseal_ref, gitutil.write_blob(r, final_bytes), started_blob[r])
+    (root / UNSEALED).write_bytes(final_bytes)
     return {"summary": summary, "provenance": provenance, "out": str(out_path),
             "provenance_sha256": prov_sha}
 

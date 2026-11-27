@@ -7,7 +7,7 @@ Everything here is synthetic and generated on the fly; no external data are used
 | `generate.py` | registered **generator**: 300 toy two-group tables (40 samples x 30 features), 100 per regime |
 | `score.py` | registered **scorer**: a covariate-adjusted candidate detector plus four one-line trivial baselines; calls `guard()` first |
 | `evaluate_gates.py` | registered **evaluator**: margins, Clopper-Pearson and cluster-bootstrap CIs, tautology checks |
-| `gates.json` | frozen **thresholds**, written before the first run |
+| `gates.json` | frozen **thresholds** (hashed at `init`) |
 | `run_vignette.py` | runs all five steps in a fresh temporary git repository |
 
 ## Regimes
@@ -74,11 +74,17 @@ tautology check oracle_label_rule_accuracy: tautological=True flags=['algebraic_
 tautology check always_signal_balanced_accuracy: tautological=True flags=['degenerate_prediction'] value=0.5
 ```
 
-The run also shows a second `evaluate --unseal` being refused:
+The run also shows a second `evaluate --unseal` being refused, both before and
+after the local `seal/unsealed.json` marker is deleted (the git ref remains). Excerpt; the two ABORT lines are verbatim:
 
 ```
-sealbench evaluate: ABORT [ProtocolOrderError] labels were already unsealed once; a second evaluation needs --allow-reevaluate and is recorded in provenance
+sealbench evaluate: ABORT [ProtocolOrderError] labels were already unsealed once; a second evaluation needs --allow-reevaluate and is recorded in provenance (found: ref refs/sealbench/unseal/df78aba168ff423fbb88c9c8dcdf0721c31577631f245df231b19eb6d7ee2c8f/0001; file seal/unsealed.json)
+$ rm seal/unsealed.json
+sealbench evaluate: ABORT [ProtocolOrderError] labels were already unsealed once; a second evaluation needs --allow-reevaluate and is recorded in provenance (found: ref refs/sealbench/unseal/df78aba168ff423fbb88c9c8dcdf0721c31577631f245df231b19eb6d7ee2c8f/0001)
 ```
+
+`seal-labels` is called with `--generator-arg seed=20261127 --generator-arg n_per_regime=100`,
+so both values are recorded in `sealed_labels.json`.
 
 Read it honestly: the exchangeable-null margin (0.080) is only 0.03 above the
 required 0.05, because the unadjusted baseline is already strong there (BA 0.885),

@@ -380,7 +380,8 @@ def test_second_unseal_refused_then_allowed(sealed, tmp_path):
         protocol.evaluate(sealed, str(tmp_path / "o2"), unseal=True)
     r = protocol.evaluate(sealed, str(tmp_path / "o3"), unseal=True, allow_reevaluate=True)
     assert r["provenance"]["reevaluation"] is True
-    assert r["provenance"]["previous_unseal"]["evaluation_count"] == 1
+    assert [p["evaluation_count"] for p in r["provenance"]["previous_unseals"]] == [1]
+    assert r["provenance"]["unseal_ref"].endswith("/0002")
     assert (tmp_path / "o1" / "summary.json").read_bytes() == (tmp_path / "o3" / "summary.json").read_bytes()
 
 
@@ -482,3 +483,89 @@ def test_uncommitted_deviation_blocks_evaluate(sealed, tmp_path):
 def test_empty_deviation_rejected(sealed):
     with pytest.raises(SealError):
         protocol.log_deviation(sealed, "   ")
+
+
+# ---------------------------------------------------------------- unseal persistence
+def unseal_refs(repo: Path) -> list[str]:
+    out = git(repo, "for-each-ref", "--format=%(refname)", protocol.UNSEAL_REF_PREFIX)
+    return [ln for ln in out.splitlines() if ln]
+
+
+def test_deleted_unseal_marker_cannot_reset_first_unseal(sealed, tmp_path):
+    """Deleting the untracked seal/unsealed.json must not make a second unseal look like a first."""
+    first = protocol.evaluate(sealed, str(tmp_path / "o1"), unseal=True)
+    assert first["provenance"]["reevaluation"] is False
+    marker = sealed / "seal" / "unsealed.json"
+    assert marker.is_file() and not git(sealed, "ls-files", "seal/unsealed.json")
+    marker.unlink()
+    assert git(sealed, "status", "--porcelain") == ""
+
+    with pytest.raises(ProtocolOrderError, match="already unsealed"):
+        protocol.evaluate(sealed, str(tmp_path / "o2"), unseal=True)
+    assert not (tmp_path / "o2").exists()
+
+    again = protocol.evaluate(sealed, str(tmp_path / "o3"), unseal=True, allow_reevaluate=True)
+    prov = json.loads((tmp_path / "o3" / "provenance.json").read_text())
+    assert prov["reevaluation"] is True and again["provenance"]["reevaluation"] is True
+    assert prov["previous_unseals"][0]["evaluation_count"] == 1
+    assert any(s.startswith("ref refs/sealbench/unseal/") for s in prov["previous_unseals"][0]["sources"])
+    assert len(unseal_refs(sealed)) == 2
+
+
+def test_unseal_ref_written_before_labels_are_read(sealed, tmp_path):
+    lp = labels_path(sealed)
+    os.chmod(lp, 0o600)
+    lp.write_text(lp.read_text().replace('"y": 1', '"y": 0', 1))
+    os.chmod(lp, 0)
+    with pytest.raises(HashMismatchError):
+        protocol.evaluate(sealed, str(tmp_path / "o1"), unseal=True)
+    refs = unseal_refs(sealed)
+    assert len(refs) == 1
+    rec = json.loads(git(sealed, "cat-file", "-p", refs[0]))
+    assert rec["status"] == "started"  # the crashed attempt still counts
+    with pytest.raises(ProtocolOrderError):
+        protocol.evaluate(sealed, str(tmp_path / "o2"), unseal=True)
+
+
+def test_unseal_marker_worktree_record_repo_stays_clean(sealed, tmp_path):
+    rec = make_record(sealed, tmp_path / "record")
+    protocol.evaluate(sealed, str(tmp_path / "o1"), record_repo=str(rec), unseal=True)
+    assert git(rec, "status", "--porcelain") == ""
+    assert unseal_refs(rec) == unseal_refs(sealed) and len(unseal_refs(rec)) == 1
+    (sealed / "seal" / "unsealed.json").unlink()
+    assert protocol.verify(sealed, record_repo=str(rec))["stage"] == "5-unsealed"
+    with pytest.raises(ProtocolOrderError):
+        protocol.evaluate(sealed, str(tmp_path / "o2"), record_repo=str(rec), unseal=True)
+
+
+def test_unseal_marker_in_separate_clone_record_repo(sealed, tmp_path):
+    rec = tmp_path / "clone"
+    git(sealed, "clone", "-q", str(sealed), str(rec))
+    git(rec, "checkout", "-q", "--detach", "HEAD")
+    protocol.evaluate(sealed, str(tmp_path / "o1"), record_repo=str(rec), unseal=True)
+    assert git(rec, "status", "--porcelain") == ""
+    assert len(unseal_refs(rec)) == 1 and len(unseal_refs(sealed)) == 1
+    # remove every trace from the run repo; the record repo still remembers
+    (sealed / "seal" / "unsealed.json").unlink()
+    git(sealed, "update-ref", "-d", unseal_refs(sealed)[0])
+    with pytest.raises(ProtocolOrderError, match="ref refs/sealbench/unseal"):
+        protocol.evaluate(sealed, str(tmp_path / "o2"), record_repo=str(rec), unseal=True)
+
+
+def test_committed_unseal_marker_found_in_history(sealed, tmp_path):
+    protocol.evaluate(sealed, str(tmp_path / "o1"), unseal=True)
+    commit_all(sealed, "record unseal")
+    git(sealed, "update-ref", "-d", unseal_refs(sealed)[0])
+    git(sealed, "rm", "-q", "seal/unsealed.json")
+    git(sealed, "commit", "-q", "-m", "try to forget the unseal")
+    with pytest.raises(ProtocolOrderError, match="commit"):
+        protocol.evaluate(sealed, str(tmp_path / "o2"), unseal=True)
+
+
+def test_generator_args_recorded(repo):
+    do_init(repo)
+    make_data(repo)
+    r = protocol.seal_labels(repo, str(repo / "data" / "tables"), str(labels_path(repo)),
+                             commit=True, generator_args={"seed": 7})
+    doc = json.loads((repo / "seal" / "sealed_labels.json").read_text())
+    assert r["generator_args"] == doc["generator_args"] == {"seed": "7"}

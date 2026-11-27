@@ -25,7 +25,14 @@ once, and ships the statistical helpers a pre-registered gate usually needs.
 | 2 | `sealbench seal-labels` | `seal/manifest.json` (sorted IDs + per-file SHA-256) and `seal/sealed_labels.json` (labels hash); labels set to `chmod 000` | tree dirty; protocol drifted; labels tracked by git; label IDs != dataset IDs |
 | 3 | `sealbench guard` / `sealbench score` | nothing (pre-scoring check, then runs the registered scorer) | sealed labels not committed at HEAD; datasets changed; **label file readable** |
 | 4 | `sealbench seal-scores` | `seal/scores.jsonl` (sorted, canonical) and `seal/sealed_scores.json` | missing / extra / duplicate scored IDs; labels readable |
-| 5 | `sealbench evaluate --unseal` | outputs `summary.json`, `gates.csv`, `provenance.json` (+ evaluator tables) | any hash drift; scored IDs != sealed label IDs != manifest IDs; already unsealed once |
+| 5 | `sealbench evaluate --unseal` | git ref `refs/sealbench/unseal/<scores_sha256>/NNNN` (written before labels are read); outputs `summary.json`, `gates.csv`, `provenance.json` (+ evaluator tables) | any hash drift; scored IDs != sealed label IDs != manifest IDs; already unsealed once |
+
+The unseal is recorded as a git ref rather than a working-tree file, so it does
+not dirty the run repo or the record checkout, and deleting the convenience copy
+`seal/unsealed.json` cannot make a second unseal look like the first: it is
+still refused without `--allow-reevaluate`, and with it `provenance.json` says
+`"reevaluation": true`. Push the refs (`git push origin 'refs/sealbench/*'`) to
+share the record.
 
 `sealbench verify` audits a run at any stage without changing anything, and
 `sealbench log-deviation` appends timestamped entries to `seal/deviations.jsonl`
@@ -54,7 +61,8 @@ In a git repository that contains your generator, scorer, evaluator and
 sealbench init --generator generate.py --scorer score.py \
                --evaluator evaluate_gates.py --gates gates.json --commit
 python generate.py --out data                     # writes data/tables/*.json + data/labels.jsonl
-sealbench seal-labels --datasets data/tables --labels data/labels.jsonl --commit
+sealbench seal-labels --datasets data/tables --labels data/labels.jsonl \
+                      --generator-arg seed=20261127 --commit
 sealbench score --out data/scores                 # guard, then the registered scorer, blind
 sealbench seal-scores --scores-dir data/scores --commit
 git worktree add --detach ../record HEAD          # clean, detached record checkout
@@ -94,7 +102,7 @@ A gate whose metric is missing or not a finite number fails (`MISSING` /
 sealbench [--repo DIR] [--json] <command>
 
   init           --generator F --scorer F --evaluator F --gates F [--commit]
-  seal-labels    --datasets DIR --labels FILE [--commit]
+  seal-labels    --datasets DIR --labels FILE [--generator-arg KEY=VALUE ...] [--commit]
   guard
   score          --out DIR [-- scorer args...]
   seal-scores    --scores-dir DIR [--commit]
@@ -161,8 +169,7 @@ How to read this honestly:
   confounded null was designed to expose.
 * All five gates pass, but **this is a demonstration of the mechanism, not
   evidence about any real method or data**: one author wrote the generator,
-  the detector and the thresholds. The thresholds in `gates.json` were written
-  before the vignette was first run and have not been changed.
+  the detector and the thresholds.
 * The two tautology checks are reported and never gated. An "oracle" that
   applies the label-defining rule scores 1.0 by construction, and a constant
   baseline scores BA 0.5 by construction.
@@ -179,6 +186,11 @@ How to read this honestly:
 * Git history can be rewritten locally. A commitment is strongest once the
   sealing commits are pushed somewhere others can see, or their hashes are
   shared, before unsealing.
+* `--seed` is a pre-seal generator argument: it is fixed at `seal-labels`
+  (the manifest hashes the generated files, and `--generator-arg seed=...`
+  records it in `sealed_labels.json`), not chosen by `sealbench`.
+* The unseal ref can be deleted on purpose with `git update-ref -d`, like any
+  local history edit; push or share it to make it binding.
 * `sealbench` checks that the registered files did not change; it cannot check
   that they are correct or that the thresholds are sensible.
 

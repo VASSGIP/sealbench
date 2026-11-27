@@ -23,7 +23,8 @@ def test_vignette_runs_and_is_reproducible(tmp_path):
     for text in (out1, out2):
         assert "[5/5] evaluated 60 IDs" in text
         assert "TautologyWarning" in text
-        assert "already unsealed" in text
+        assert text.count("already unsealed") == 2
+        assert "found: ref refs/sealbench/unseal/" in text
         assert "vignette results" in text
     s1 = (tmp_path / "w1" / "out" / "summary.json").read_bytes()
     s2 = (tmp_path / "w2" / "out" / "summary.json").read_bytes()

@@ -59,6 +59,11 @@ labels file must contain exactly the manifest IDs (no missing, extra or
 duplicate IDs) and must not be tracked by git. After hashing, the label file is
 set to mode `000`.
 
+Generator settings such as `--seed` are chosen before this step. Their effect
+is fixed here because the manifest hashes every generated file, and passing
+`--generator-arg seed=<value>` (repeatable `KEY=VALUE`) also records the value
+under `generator_args` in `sealed_labels.json`.
+
 ### Step 3: pre-scoring guard (`guard`, `score`)
 
 Scoring is allowed only if the tree is clean, `seal/sealed_labels.json` and the
@@ -98,8 +103,47 @@ labels. With `--unseal` it:
 5. writes `summary.json` (deterministic: no timestamps or commit IDs),
    `gates.csv`, any evaluator tables, and `provenance.json` (versions, every
    hash, commits, label lock state before and after, deviations, output hashes);
-6. writes `seal/unsealed.json`. A second unseal is refused unless
+6. records the unseal in git (see below) and writes a convenience copy to
+   `seal/unsealed.json`. A second unseal is refused unless
    `--allow-reevaluate` is passed, and then it is recorded in provenance.
+
+#### How the unseal is recorded
+
+Before the label file is unlocked, `evaluate --unseal` stores an unseal
+record (status `started`, evaluation count, UTC time, HEAD, scores, labels and
+protocol hashes) as a git blob and points a new ref at it:
+
+```
+refs/sealbench/unseal/<scores_sha256>/0001
+```
+
+When the outputs are written, the ref is moved (compare-and-swap) to a
+`completed` record that also holds the `summary.json` and `provenance.json`
+hashes. Refs live in the shared git directory, not in any working tree, so:
+
+* the clean-tree invariant is untouched: no file is added to the run repo's
+  index or to the `--record-repo` checkout;
+* every worktree of the repository (including a `git worktree add --detach`
+  record checkout) sees the same refs; if `--record-repo` is a separate clone,
+  the ref is written there as well;
+* deleting or `git clean`-ing `seal/unsealed.json` does not reset anything;
+* an evaluation that crashes after the labels were read still counts, because
+  the `started` ref already exists.
+
+Before unsealing, `evaluate` looks for earlier unseals in three places, in both
+the run repo and the record repo: refs under `refs/sealbench/unseal/`, any
+commit on any branch that contains `seal/unsealed.json`, and the local
+`seal/unsealed.json` file. If one is found, the unseal is refused with
+`ProtocolOrderError` (the message lists where it was found). With
+`--allow-reevaluate` it proceeds, writes ref `.../0002`, and `provenance.json`
+reports `"reevaluation": true` plus every earlier record under
+`previous_unseals`. `verify` reports stage `5-unsealed` from the same sources.
+
+To share the record, push the refs along with the branch
+(`git push origin 'refs/sealbench/*'`) or commit `seal/unsealed.json`.
+Deleting a ref on purpose (`git update-ref -d`) is a deliberate history edit,
+in the same class as rewriting commits, and is not something `sealbench` can
+prevent locally.
 
 `verify` performs the same audit at any stage without modifying anything
 (it never changes file modes) and, with `--outputs`, checks the output files
@@ -138,6 +182,7 @@ Two habits make pre-registered gates more informative:
 | tables silently dropped or duplicated | yes: 3-way ID equality |
 | scorer reads labels by accident | yes for non-root: `chmod 000` + guard; root: mode-bit check only |
 | datasets altered after labels were sealed | yes: manifest re-hashed |
-| repeated unsealing until a pass | refused; an override is recorded in provenance |
+| repeated unsealing until a pass | refused; the unseal is a git ref, so deleting `seal/unsealed.json` does not reset it; an override is recorded in provenance |
+| re-generating with another `--seed` after a first look | yes: the seed is a pre-seal generator argument, fixed at `seal-labels` by the manifest hash (and recorded in `sealed_labels.json` via `--generator-arg`) |
 | deliberate local history rewrite | no: publish or share the sealing commit hashes before unsealing |
 | a wrong scorer or a badly chosen threshold | no: sealbench guarantees *when* choices were fixed, not that they were good |

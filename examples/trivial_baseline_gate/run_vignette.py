@@ -7,7 +7,8 @@ scorer, evaluator and gates into it, and runs:
   init -> generate -> seal-labels -> guard/score -> seal-scores
   -> log-deviation -> detached record checkout -> verify
   -> evaluate (dry run) -> evaluate --unseal -> verify --outputs
-  -> a second unseal attempt (must be refused)
+  -> a second unseal attempt (must be refused), also after deleting
+     the local seal/unsealed.json marker
 
 Usage:  python examples/trivial_baseline_gate/run_vignette.py [--keep] [--workdir DIR]
 """
@@ -74,7 +75,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n$ python generate.py --out data --seed {SEED}")
         sh(sys.executable, "generate.py", "--out", "data", "--seed", str(SEED),
            "--n-per-regime", str(a.n_per_regime))
-        sb("seal-labels", "--datasets", "data/tables", "--labels", "data/labels.jsonl", "--commit")
+        sb("seal-labels", "--datasets", "data/tables", "--labels", "data/labels.jsonl",
+           "--generator-arg", f"seed={SEED}", "--generator-arg", f"n_per_regime={a.n_per_regime}",
+           "--commit")
         sb("guard")
         sb("score", "--out", "data/scores")
         sb("seal-scores", "--scores-dir", "data/scores", "--commit")
@@ -90,6 +93,11 @@ def main(argv: list[str] | None = None) -> int:
         sb("verify", "--record-repo", str(record), "--outputs", str(out))
         print("\n# a second unseal must be refused:")
         sb("evaluate", "--record-repo", str(record), "--out", str(work / "out2"), "--unseal",
+           expect=2)
+        print("\n# deleting the local marker does not reset it (the git ref remains):")
+        print("$ rm seal/unsealed.json")
+        (run / "seal" / "unsealed.json").unlink()
+        sb("evaluate", "--record-repo", str(record), "--out", str(work / "out3"), "--unseal",
            expect=2)
 
         summary = json.loads((out / "summary.json").read_text())

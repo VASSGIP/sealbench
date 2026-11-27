@@ -30,11 +30,20 @@ def _run_init(a):
 
 
 def _run_seal_labels(a):
-    r = protocol.seal_labels(a.repo, a.datasets, a.labels, commit=a.commit)
+    gargs = {}
+    for item in a.generator_arg or []:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise SealError(f"--generator-arg must be KEY=VALUE, got {item!r}")
+        gargs[key] = value
+    r = protocol.seal_labels(a.repo, a.datasets, a.labels, commit=a.commit, generator_args=gargs)
     lines = [f"[2/5] labels sealed: {r['n_ids']} IDs",
              f"      manifest_sha256={r['manifest_sha256']}",
              f"      labels_sha256={r['labels_sha256']}",
              f"      {r['labels_file']} locked (mode {r['lock']['mode']})"]
+    if r["generator_args"]:
+        lines.append("      generator_args recorded: " +
+                     ", ".join(f"{k}={v}" for k, v in r["generator_args"].items()))
     lines.append(f"      committed: {r['commit']}" if "commit" in r else
                  f"      next: git add {protocol.MANIFEST} {protocol.SEALED_LABELS} && git commit")
     return r, lines
@@ -115,6 +124,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("seal-labels", help="step 2: hash manifest + labels, chmod 000 labels")
     s.add_argument("--datasets", required=True, help="directory of dataset files (ID = file stem)")
     s.add_argument("--labels", required=True, help="labels.jsonl (one {'id': ...} object per line)")
+    s.add_argument("--generator-arg", action="append", metavar="KEY=VALUE",
+                   help="record a generator argument (e.g. seed=123) in sealed_labels.json; repeatable")
     s.add_argument("--commit", action="store_true")
     s.set_defaults(func=_run_seal_labels)
 
