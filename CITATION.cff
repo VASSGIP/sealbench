@@ -8,7 +8,7 @@ authors:
 version: 0.1.0
 date-released: 2026-11-27
 license: MIT
-repository-code: "https://github.com/<github-username>/sealbench"
+repository-code: "https://github.com/VASSGIP/sealbench"
 keywords:
   - benchmarking
   - pre-registration

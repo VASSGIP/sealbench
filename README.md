@@ -1,6 +1,6 @@
 # sealbench
 
-[![CI](https://github.com/<github-username>/sealbench/actions/workflows/ci.yml/badge.svg)](https://github.com/<github-username>/sealbench/actions/workflows/ci.yml)
+[![CI](https://github.com/VASSGIP/sealbench/actions/workflows/ci.yml/badge.svg)](https://github.com/VASSGIP/sealbench/actions/workflows/ci.yml)
 
 **A git-backed commitment protocol for pre-registered benchmark evaluation.**
 
@@ -43,7 +43,7 @@ The full design and threat model are in [`docs/commitment_protocol.md`](docs/com
 ## Install
 
 ```bash
-git clone https://github.com/<github-username>/sealbench
+git clone https://github.com/VASSGIP/sealbench
 cd sealbench
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[test]"

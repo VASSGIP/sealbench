@@ -26,8 +26,8 @@ classifiers = [
 test = ["pytest>=7"]
 
 [project.urls]
-Homepage = "https://github.com/<github-username>/sealbench"
-Repository = "https://github.com/<github-username>/sealbench"
+Homepage = "https://github.com/VASSGIP/sealbench"
+Repository = "https://github.com/VASSGIP/sealbench"
 
 [project.scripts]
 sealbench = "sealbench.cli:main"
